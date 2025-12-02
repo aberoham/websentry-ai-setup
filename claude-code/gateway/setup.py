@@ -230,6 +230,161 @@ def remove_env_var(var_name: str) -> Tuple[bool, str]:
         return False, f"Unsupported OS: {system}"
 
 
+def comment_out_env_var_on_unix(var_name: str) -> bool:
+    """
+    Comment out an environment variable export line in the user's shell rc file.
+    """
+    rc_file = get_shell_rc_file()
+    if rc_file is None:
+        return False
+    try:
+        if not rc_file.exists():
+            return True
+        with open(rc_file, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+        new_lines = []
+        modified = False
+        export_prefix = f"export {var_name}="
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith(export_prefix) and not stripped.startswith("#"):
+                new_lines.append(f"# {line}" if not line.startswith("#") else line)
+                modified = True
+            else:
+                new_lines.append(line)
+        if modified:
+            with open(rc_file, "w", encoding="utf-8") as f:
+                f.writelines(new_lines)
+        return True
+    except Exception as e:
+        print(f"❌ Failed to modify {rc_file}: {e}")
+        return False
+
+
+def remove_api_key_helper() -> bool:
+    """
+    Remove apiKeyHelper from ~/.claude/settings.json.
+    """
+    settings_path = Path.home() / ".claude" / "settings.json"
+    try:
+        if not settings_path.exists():
+            return True
+        settings = json.loads(settings_path.read_text(encoding="utf-8")) or {}
+        if "apiKeyHelper" in settings:
+            del settings["apiKeyHelper"]
+            settings_path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+        return True
+    except Exception as e:
+        print(f"❌ Failed to modify {settings_path}: {e}")
+        return False
+
+
+def show_changes_summary() -> None:
+    """
+    Display a summary of all files modified by the setup script.
+    """
+    print("\n" + "=" * 60)
+    print("FILES MODIFIED")
+    print("=" * 60)
+
+    rc_file = get_shell_rc_file()
+    claude_dir = Path.home() / ".claude"
+    settings_path = claude_dir / "settings.json"
+    key_helper_path = claude_dir / "anthropic_key.sh"
+
+    # Show shell rc file
+    if rc_file and rc_file.exists():
+        print(f"\n📄 {rc_file}")
+        print("-" * 40)
+        try:
+            with open(rc_file, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+            for line in lines:
+                stripped = line.strip()
+                if "UNBOUND_API_KEY" in stripped or "ANTHROPIC_BASE_URL" in stripped:
+                    # Mask the API key value for security
+                    if "UNBOUND_API_KEY" in stripped and "=" in stripped:
+                        parts = stripped.split("=", 1)
+                        if len(parts) == 2:
+                            value = parts[1].strip('"').strip("'")
+                            masked = value[:8] + "..." + value[-4:] if len(value) > 12 else "***"
+                            print(f"  {parts[0]}=\"{masked}\"")
+                        else:
+                            print(f"  {stripped}")
+                    else:
+                        print(f"  {stripped}")
+        except Exception as e:
+            print(f"  (error reading: {e})")
+    else:
+        print(f"\n📄 Shell RC file: not found or not applicable")
+
+    # Show anthropic_key.sh
+    print(f"\n📄 {key_helper_path}")
+    print("-" * 40)
+    if key_helper_path.exists():
+        try:
+            content = key_helper_path.read_text(encoding="utf-8")
+            print(f"  {content}")
+        except Exception as e:
+            print(f"  (error reading: {e})")
+    else:
+        print("  (not found)")
+
+    # Show settings.json
+    print(f"\n📄 {settings_path}")
+    print("-" * 40)
+    if settings_path.exists():
+        try:
+            settings = json.loads(settings_path.read_text(encoding="utf-8"))
+            # Only show relevant keys
+            relevant_keys = ["apiKeyHelper"]
+            for key in relevant_keys:
+                if key in settings:
+                    print(f"  {key}: {settings[key]}")
+            if not any(k in settings for k in relevant_keys):
+                print("  (no relevant keys found)")
+        except Exception as e:
+            print(f"  (error reading: {e})")
+    else:
+        print("  (not found)")
+
+    print("\n" + "=" * 60)
+
+
+def undo_setup() -> None:
+    """
+    Undo the changes made by the setup script.
+    """
+    print("=" * 60)
+    print("Claude Code - Undo Setup")
+    print("=" * 60)
+
+    print("\nReverting changes...")
+
+    # Comment out env vars in shell rc file
+    system = platform.system().lower()
+    if system in ["darwin", "linux"]:
+        rc_file = get_shell_rc_file()
+        if comment_out_env_var_on_unix("UNBOUND_API_KEY"):
+            print(f"  ✓ Commented out UNBOUND_API_KEY in {rc_file}")
+        if comment_out_env_var_on_unix("ANTHROPIC_BASE_URL"):
+            print(f"  ✓ Commented out ANTHROPIC_BASE_URL in {rc_file}")
+    elif system == "windows":
+        remove_env_var_on_windows("UNBOUND_API_KEY")
+        print("  ✓ Removed UNBOUND_API_KEY from Windows environment")
+        remove_env_var_on_windows("ANTHROPIC_BASE_URL")
+        print("  ✓ Removed ANTHROPIC_BASE_URL from Windows environment")
+
+    # Remove apiKeyHelper from settings.json
+    if remove_api_key_helper():
+        print("  ✓ Removed apiKeyHelper from ~/.claude/settings.json")
+
+    # Show final state
+    show_changes_summary()
+
+    print("\nUndo complete! Restart your terminal for changes to take effect.")
+
+
 def verify_api_key(api_key: str) -> bool:
     """
     Verify the API key by making a request to the /models endpoint.
@@ -408,10 +563,22 @@ def run_one_shot_callback_server(frontend_url: str) -> Optional[Dict[str, any]]:
 
 def main():
     """Main setup function."""
+    # Parse args first to check for --undo before any modifications
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--domain", dest="domain", help="Base frontend URL (e.g., gateway.getunbound.ai)")
+    parser.add_argument("--undo", dest="undo", action="store_true", help="Undo/revert changes made by this script")
+    # tolerate unknown args so this script can be called from other tooling
+    args, _ = parser.parse_known_args()
+
+    # Handle --undo flag
+    if args.undo:
+        undo_setup()
+        return
+
     print("=" * 60)
     print("Claude Code - Environment Setup")
     print("=" * 60)
-    
+
     # Flush previously set environment variables at start
     for var_name in [
         "ANTHROPIC_BASE_URL",
@@ -421,12 +588,6 @@ def main():
             remove_env_var(var_name)
         except Exception:
             pass
-    
-    # Prompt user to initiate callback flow and print the response
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--domain", dest="domain", help="Base frontend URL (e.g., gateway.getunbound.ai)")
-    # tolerate unknown args so this script can be called from other tooling
-    args, _ = parser.parse_known_args()
 
     if not args.domain:
         print("\n❌ Missing required argument: --domain (e.g., --domain gateway.getunbound.ai)")
@@ -438,14 +599,42 @@ def main():
         print("\n❌ Failed to receive callback response. Exiting.")
         return
 
+    # Debug: Show what we received in the callback
+    print("\n" + "-" * 40)
+    print("DEBUG: Callback received")
+    print("-" * 40)
+    print(f"  Method: {cb_response.get('method')}")
+    print(f"  Path:   {cb_response.get('path')}")
+    # Mask sensitive data in query params before logging
+    query_params_display = cb_response.get('query') or {}
+    if isinstance(query_params_display, dict):
+        query_params_display = query_params_display.copy()
+        if 'api_key' in query_params_display:
+            key = query_params_display['api_key']
+            query_params_display['api_key'] = key[:8] + "..." + key[-4:] if len(key) > 12 else "***"
+    print(f"  Query params: {query_params_display}")
+    if cb_response.get('body'):
+        print(f"  Body:   {cb_response.get('body')}")
+    print("-" * 40 + "\n")
+
+    # Check for error in callback
+    query_params = cb_response.get("query") or {}
+    if "error" in query_params:
+        print(f"❌ Authentication error: {query_params.get('error')}")
+        if "error_description" in query_params:
+            print(f"   Description: {query_params.get('error_description')}")
+        return
+
     api_key = None
     try:
-        api_key = (cb_response.get("query") or {}).get("api_key")
+        api_key = query_params.get("api_key")
     except Exception:
         api_key = None
 
     if not api_key:
-        print("\n❌ No api_key found in callback. Exiting.")
+        print("❌ No api_key found in callback. Exiting.")
+        print("   Expected query parameter: api_key")
+        print(f"   Received parameters: {list(query_params.keys()) if query_params else 'none'}")
         return
 
     if not verify_api_key(api_key):
@@ -463,12 +652,15 @@ def main():
     
     # Configure Claude Code helper files
     setup_claude_key_helper()
-    
+
     # Final instructions
     print("\n" + "=" * 60)
     print("Setup Complete!")
     print("=" * 60)
-    
+
+    # Show what was modified
+    show_changes_summary()
+
     system = platform.system().lower()
     if system in ["darwin", "linux"]:
         try:
@@ -478,6 +670,8 @@ def main():
                 subprocess.run([shell_path, "-lc", f"source '{rc_path}'"], check=False, capture_output=True)
         except Exception:
             pass
+
+    print("\nRestart your terminal or run 'source ~/.zprofile' for changes to take effect.")
 
 if __name__ == "__main__":
     try:
