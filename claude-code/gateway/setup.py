@@ -428,11 +428,22 @@ def main():
     # tolerate unknown args so this script can be called from other tooling
     args, _ = parser.parse_known_args()
 
-    if not args.domain:
-        print("\n❌ Missing required argument: --domain (e.g., --domain gateway.getunbound.ai)")
+    # UNBOUND_DOMAIN env var takes precedence over --domain argument
+    env_domain = os.environ.get("UNBOUND_DOMAIN")
+    if env_domain and args.domain:
+        print("\n❌ Conflict: --domain argument not allowed when UNBOUND_DOMAIN is set")
+        print(f"   UNBOUND_DOMAIN is set to: {env_domain}")
+        print("   Remove --domain argument or unset the environment variable")
         return
 
-    auth_url = normalize_url(args.domain)
+    domain = env_domain or args.domain
+    if not domain:
+        print("\n❌ Missing required argument: --domain")
+        print("   Usage: python setup.py --domain <your-domain>")
+        print("   Or set the UNBOUND_DOMAIN environment variable")
+        return
+
+    auth_url = normalize_url(domain)
     cb_response = run_one_shot_callback_server(auth_url)
     if cb_response is None:
         print("\n❌ Failed to receive callback response. Exiting.")
